@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <link rel="stylesheet" href="css/style.css" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Orbital Motion Simulator</title>
+  <style>
+    *{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    body{margin:0;display:flex;height:100vh;overflow:hidden}
+    #left{width:340px;padding:12px;background:#0f1724;color:#e6eef8;display:flex;flex-direction:column;gap:10px}
+    #canvas-wrap{flex:1;display:flex;flex-direction:column}
+    canvas{flex:1;background:linear-gradient(180deg,#020617,#071032);display:block}
+    h1{font-size:18px;margin:0 0 6px}
+    label{font-size:13px;display:block;margin-top:6px}
+    .row{display:flex;gap:8px;align-items:center}
+    input[type=range]{width:100%}
+    .btn{background:#0b1220;border:1px solid #123; padding:8px 10px;border-radius:8px;cursor:pointer;color:#dfe9ff}
+    .btn:active{transform:translateY(1px)}
+    .small{font-size:13px}
+    .body-list{max-height:160px;overflow:auto;border:1px solid rgba(255,255,255,0.04);padding:8px;border-radius:6px}
+    .body-item{display:flex;justify-content:space-between;padding:6px;border-radius:6px}
+    .controls{display:flex;gap:6px}
+    .preset{background:#062b2e;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.03);cursor:pointer}
+    .footer{margin-top:auto;font-size:12px;opacity:0.8}
+    input,select{padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:inherit}
+    .flex-col{display:flex;flex-direction:column}
+  </style>
+</head>
+<body>
+  <div id="left">
+    <div>
+      <h1>Orbital Motion Simulator</h1>
+      <div class="small">2D N-body gravity simulator — drag to add velocity. Uses symplectic Euler integration.</div>
+    </div>
+
+    <div>
+      <label>Simulation</label>
+      <div class="row controls">
+        <button id="playBtn" class="btn">Play</button>
+        <button id="stepBtn" class="btn">Step</button>
+        <button id="resetBtn" class="btn">Reset</button>
+        <button id="clearBtn" class="btn">Clear</button>
+      </div>
+
+      <label>Time Scale: <span id="timeScaleLabel">1×</span></label>
+      <input id="timeScale" type="range" min="0.01" max="10" step="0.01" value="1">
+
+      <label>Timestep (s) : <span id="dtLabel">0.5</span></label>
+      <input id="dt" type="range" min="0.01" max="5" step="0.01" value="0.5">
+
+      <label>G (Gravitational constant) : <span id="gLabel">1</span></label>
+      <input id="G" type="range" min="0.01" max="10" step="0.01" value="1">
+
+      <label>Softening radius: <span id="softLabel">2</span></label>
+      <input id="soft" type="range" min="0" max="20" step="0.1" value="2">
+
+      <label><input id="showTrails" type="checkbox" checked> Show trails</label>
+      <label><input id="showVectors" type="checkbox"> Show velocity vectors</label>
+      <label><input id="mergeOnCollision" type="checkbox"> Merge on collision</label>
+    </div>
+
+    <div>
+      <label>Add body</label>
+      <div class="row">
+        <input id="name" placeholder="name" />
+        <input id="mass" placeholder="mass" value="1000" />
+      </div>
+      <div class="row">
+        <input id="radius" placeholder="radius" value="6" />
+        <input id="color" type="color" value="#ffcc66" />
+      </div>
+      <div class="small">Click on canvas to place a body. Drag while holding to set initial velocity (arrow shows).</div>
+      <div class="row" style="margin-top:8px">
+        <button id="addBtn" class="btn">Add Body</button>
+        <button id="presetSunEarth" class="btn preset">Sun + Earth</button>
+        <button id="presetBinary" class="btn preset">Binary</button>
+      </div>
+    </div>
+
+    <div>
+      <label>Bodies</label>
+      <div class="body-list" id="bodyList"></div>
+    </div>
+
+    <div>
+      <label>Import / Export</label>
+      <div class="row">
+        <button id="exportBtn" class="btn">Export JSON</button>
+        <input id="importFile" type="file" accept="application/json" />
+      </div>
+    </div>
+
+    <div class="footer">Tips: Add a massive central body (large mass, small radius) to simulate planetary orbits. Use lower dt for accuracy. Drag to set initial velocity.</div>
+  </div>
+
+  <div id="canvas-wrap">
+    <canvas id="c"></canvas>
+  </div>
+
+<script>
+// Orbital Motion Simulator - single-file
+// - 2D N-body gravitational simulation
+// - Symplectic (semi-implicit) Euler integrator for stability
+// - Trails, vector display, merge-on-collision option
+// Author: ChatGPT (generated)
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = canvas.width = window.innerWidth - 340;
+let H = canvas.height = window.innerHeight;
+
+window.addEventListener('resize', ()=>{
+  W = canvas.width = window.innerWidth - 340;
+  H = canvas.height = window.innerHeight;
+});
+
+// UI refs
+const playBtn = document.getElementById('playBtn');
+const stepBtn = document.getElementById('stepBtn');
+const resetBtn = document.getElementById('resetBtn');
+const clearBtn = document.getElementById('clearBtn');
+const dtSlider = document.getElementById('dt');
+const dtLabel = document.getElementById('dtLabel');
+const timeScale = document.getElementById('timeScale');
+const timeScaleLabel = document.getElementById('timeScaleLabel');
+const Gslider = document.getElementById('G');
+const gLabel = document.getElementById('gLabel');
+const softSlider = document.getElementById('soft');
+const softLabel = document.getElementById('softLabel');
+const addBtn = document.getElementById('addBtn');
+const nameInput = document.getElementById('name');
+const massInput = document.getElementById('mass');
+const radiusInput = document.getElementById('radius');
+const colorInput = document.getElementById('color');
+const bodyListDiv = document.getElementById('bodyList');
+const showTrailsCb = document.getElementById('showTrails');
+const showVectorsCb = document.getElementById('showVectors');
+const mergeOnCollisionCb = document.getElementById('mergeOnCollision');
+const exportBtn = document.getElementById('exportBtn');
+const importFile = document.getElementById('importFile');
+const presetSunEarth = document.getElementById('presetSunEarth');
+const presetBinary = document.getElementById('presetBinary');
+
+let running = false;
+let bodies = [];
+let trails = [];
+let G = parseFloat(Gslider.value);
+let dt = parseFloat(dtSlider.value);
+let timeScaleVal = parseFloat(timeScale.value);
+let soft = parseFloat(softSlider.value);
+let frameRequest = null;
+
+// Utility
+function randColor() { return '#'+(Math.random()*0xffffff<<0).toString(16).padStart(6,'0'); }
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+
+// Body structure: {id,name,x,y,vx,vy,mass,radius,color}
+let idCounter = 1;
+function addBody(spec){
+  const b = Object.assign({
+    id: idCounter++, name:'B'+idCounter,
+    x: W/2, y: H/2, vx:0, vy:0, mass:1000, radius:6, color:randColor(), trail:[]
+  }, spec);
+  bodies.push(b);
+  updateBodyList();
+}
+
+function updateBodyList(){
+  bodyListDiv.innerHTML = '';
+  bodies.forEach(b=>{
+    const el = document.createElement('div'); el.className='body-item';
+    el.innerHTML = `<div style="display:flex;gap:8px;align-items:center"><div style="width:12px;height:12px;border-radius:50%;background:${b.color}"></div><div>${b.name} (m=${b.mass})</div></div>`;
+    const actions = document.createElement('div');
+    actions.innerHTML = `<button class='btn' data-id='${b.id}'>Edit</button> <button class='btn' data-remove='${b.id}'>X</button>`;
+    el.appendChild(actions);
+    bodyListDiv.appendChild(el);
+  });
+}
+
+bodyListDiv.addEventListener('click',(e)=>{
+  const id = e.target.getAttribute('data-id');
+  const rem = e.target.getAttribute('data-remove');
+  if(rem){
+    bodies = bodies.filter(b=>String(b.id)!==rem);
+    updateBodyList();
+  } else if(id){
+    const b = bodies.find(x=>String(x.id)===id);
+    if(!b) return;
+    const nm = prompt('Name',b.name); if(nm!==null) b.name = nm;
+    const m = prompt('Mass',b.mass); if(m!==null) b.mass = parseFloat(m)||b.mass;
+    updateBodyList();
+  }
+});
+
+// Basic integrator: symplectic Euler (velocity updated by acceleration, then position updated by new velocity)
+function stepPhysics(dt){
+  const n = bodies.length;
+  // compute accelerations
+  const acc = new Array(n);
+  for(let i=0;i<n;i++) acc[i] = {ax:0,ay:0};
+  for(let i=0;i<n;i++){
+    for(let j=i+1;j<n;j++){
+      const A = bodies[i], B = bodies[j];
+      let dx = B.x - A.x, dy = B.y - A.y;
+      let r2 = dx*dx+dy*dy + soft*soft;
+      let r = Math.sqrt(r2);
+      if(r===0) continue;
+      let F = G * A.mass * B.mass / r2;
+      // force components
+      let fx = F * dx / r;
+      let fy = F * dy / r;
+      // acceleration
+      acc[i].ax += fx / A.mass; acc[i].ay += fy / A.mass;
+      acc[j].ax -= fx / B.mass; acc[j].ay -= fy / B.mass;
+    }
+  }
+  // update velocities and positions
+  for(let i=0;i<n;i++){
+    const b = bodies[i];
+    b.vx += acc[i].ax * dt;
+    b.vy += acc[i].ay * dt;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    // trails
+    if(showTrailsCb.checked){
+      b.trail = b.trail || [];
+      b.trail.push({x:b.x,y:b.y});
+      if(b.trail.length>400) b.trail.shift();
+    } else {
+      b.trail = [];
+    }
+  }
+  if(mergeOnCollisionCb.checked){
+    handleMerges();
+  }
+}
+
+function handleMerges(){
+  for(let i=bodies.length-1;i>=0;i--){
+    for(let j=i-1;j>=0;j--){
+      const A=bodies[i], B=bodies[j];
+      const r = Math.hypot(A.x-B.x,A.y-B.y);
+      if(r < (A.radius + B.radius)){
+        // merge B into A (conserve momentum)
+        const M = A.mass + B.mass;
+        A.vx = (A.vx*A.mass + B.vx*B.mass)/M;
+        A.vy = (A.vy*A.mass + B.vy*B.mass)/M;
+        A.mass = M;
+        A.radius = Math.max(2, Math.sqrt(A.radius*A.radius + B.radius*B.radius));
+        // keep A at center of mass
+        A.x = (A.x*A.mass + B.x*B.mass)/M;
+        A.y = (A.y*A.mass + B.y*B.mass)/M;
+        bodies.splice(j,1);
+        break;
+      }
+    }
+  }
+}
+
+function draw(){
+  // background fade for trails
+  if(showTrailsCb.checked){
+    ctx.fillStyle = 'rgba(2,6,20,0.12)';
+    ctx.fillRect(0,0,W,H);
+  } else {
+    ctx.clearRect(0,0,W,H);
+  }
+  // draw bodies
+  bodies.forEach(b=>{
+    // trail
+    if(b.trail && b.trail.length>1){
+      ctx.beginPath();
+      ctx.moveTo(b.trail[0].x,b.trail[0].y);
+      for(let i=1;i<b.trail.length;i++) ctx.lineTo(b.trail[i].x,b.trail[i].y);
+      ctx.strokeStyle = hexToRgba(b.color, 0.6);
+      ctx.lineWidth = Math.max(1,Math.log10(b.mass+10)/2);
+      ctx.stroke();
+    }
+    // body
+    ctx.beginPath();
+    ctx.fillStyle = b.color;
+    ctx.arc(b.x,b.y,b.radius,0,Math.PI*2);
+    ctx.fill();
+    // name
+    ctx.font = '11px system-ui'; ctx.fillStyle='rgba(240,240,255,0.9)';
+    ctx.fillText(b.name,b.x + b.radius + 4, b.y - b.radius - 4);
+    // velocity vector
+    if(showVectorsCb.checked){
+      ctx.beginPath();
+      ctx.moveTo(b.x,b.y);
+      ctx.lineTo(b.x + b.vx*8, b.y + b.vy*8);
+      ctx.strokeStyle = 'rgba(180,220,255,0.9)';
+      ctx.stroke();
+    }
+  });
+}
+
+function hexToRgba(hex, a=1){
+  const c = hex.replace('#','');
+  const num = parseInt(c,16);
+  const r = (num>>16)&255, g=(num>>8)&255, b=num&255;
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+// main loop
+let last = performance.now();
+function loop(t){
+  const now = t;
+  let elapsed = (now-last)/1000; // seconds
+  last = now;
+  if(running){
+    // accumulate scaled time
+    const steps = Math.max(1, Math.round((elapsed * timeScaleVal) / (dt)));
+    // clamp
+    for(let i=0;i<steps;i++) stepPhysics(dt);
+  }
+  draw();
+  frameRequest = requestAnimationFrame(loop);
+}
+
+// controls
+playBtn.addEventListener('click', ()=>{
+  running = !running; playBtn.textContent = running ? 'Pause' : 'Play';
+  if(running){ last = performance.now(); }
+});
+stepBtn.addEventListener('click', ()=>{ stepPhysics(dt); draw(); });
+resetBtn.addEventListener('click', ()=>{ resetPresets(); });
+clearBtn.addEventListener('click', ()=>{ bodies = []; updateBodyList(); });
+
+dtSlider.addEventListener('input', ()=>{ dt = parseFloat(dtSlider.value); dtLabel.textContent = dt; });
+Gslider.addEventListener('input', ()=>{ G = parseFloat(Gslider.value); gLabel.textContent = G; });
+timeScale.addEventListener('input', ()=>{ timeScaleVal = parseFloat(timeScale.value); timeScaleLabel.textContent = timeScaleVal + '×'; });
+softSlider.addEventListener('input', ()=>{ soft = parseFloat(softSlider.value); softLabel.textContent = soft; });
+
+// add body from UI with current canvas center
+addBtn.addEventListener('click', ()=>{
+  addBody({name:nameInput.value||('B'+idCounter), mass:parseFloat(massInput.value)||1000, radius:parseFloat(radiusInput.value)||6, color:colorInput.value});
+});
+
+presetSunEarth.addEventListener('click', ()=>{
+  bodies = [];
+  // sun
+  addBody({name:'Sun', mass:200000, radius:14, color:'#ffdd66', x:W/2, y:H/2, vx:0, vy:0});
+  // earth
+  const earthDist = 180;
+  const GM = G * bodies[0].mass;
+  const v = Math.sqrt(GM/earthDist);
+  addBody({name:'Earth', mass:100, radius:6, color:'#66aaff', x:W/2 + earthDist, y:H/2, vx:0, vy: -v});
+  updateBodyList();
+});
+
+presetBinary.addEventListener('click', ()=>{
+  bodies = [];
+  addBody({name:'A', mass:200000, radius:10, color:'#ff7777', x:W/2 - 80, y:H/2, vx:0, vy:0});
+  addBody({name:'B', mass:200000, radius:10, color:'#7777ff', x:W/2 + 80, y:H/2, vx:0, vy:0});
+  // give velocities for circular binary
+  const A=bodies[0], B=bodies[1];
+  const dx = B.x - A.x, dy = B.y - A.y; const r = Math.hypot(dx,dy);
+  const vA = Math.sqrt(G * B.mass / r);
+  const vB = Math.sqrt(G * A.mass / r);
+  A.vy = -vA; B.vy = vB;
+  updateBodyList();
+});
+
+function resetPresets(){
+  bodies = [];
+  updateBodyList();
+  running = false; playBtn.textContent='Play';
+}
+
+// simple mouse-based creation (click to place, drag to set velocity)
+let placing = false; let placeStart = null; let preview = null;
+canvas.addEventListener('mousedown',(e)=>{
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left; const y = e.clientY - rect.top;
+  placing = true; placeStart = {x,y}; preview = {x,y};
+});
+canvas.addEventListener('mousemove',(e)=>{
+  if(!placing) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left; const y = e.clientY - rect.top;
+  preview = {x,y};
+  // draw preview overlay
+  draw();
+  // overlay arrow
+  ctx.beginPath(); ctx.moveTo(placeStart.x,placeStart.y); ctx.lineTo(preview.x,preview.y);
+  ctx.strokeStyle='rgba(200,240,255,0.9)'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(placeStart.x,placeStart.y,parseFloat(radiusInput.value||6),0,Math.PI*2); ctx.fillStyle=colorInput.value; ctx.fill();
+});
+canvas.addEventListener('mouseup',(e)=>{
+  if(!placing) return;
+  placing=false;
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left; const y = e.clientY - rect.top;
+  const vx = (x - placeStart.x) * 0.1; // scale initial velocity
+  const vy = (y - placeStart.y) * 0.1;
+  addBody({name:nameInput.value||('B'+idCounter), mass:parseFloat(massInput.value)||1000, radius:parseFloat(radiusInput.value)||6, color:colorInput.value, x:placeStart.x, y:placeStart.y, vx, vy});
+  preview = null;
+});
+
+// allow panning with middle mouse and zoom (not implemented heavy)
+let isPanning=false; let panStart=null; canvas.addEventListener('contextmenu',e=>e.preventDefault());
+
+// export/import
+exportBtn.addEventListener('click', ()=>{
+  const data = JSON.stringify({bodies, G, dt, soft}, null, 2);
+  const blob = new Blob([data], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download='orbital_sim_export.json'; a.click(); URL.revokeObjectURL(url);
+});
+importFile.addEventListener('change', (ev)=>{
+  const f = ev.target.files[0]; if(!f) return;
+  const reader = new FileReader();
+  reader.onload = ()=>{
+    try{ const obj = JSON.parse(reader.result); bodies = obj.bodies || []; G = obj.G || G; dt = obj.dt || dt; soft = obj.soft || soft; updateBodyList(); }
+    catch(e){ alert('Invalid JSON'); }
+  };
+  reader.readAsText(f);
+});
+
+// initialize
+resetPresets();
+addBody({name:'Demo', mass:4000, radius:10, color:'#88ff88', x:W/2 - 120, y:H/2, vx:0, vy:1.2});
+addBody({name:'Demo2', mass:100, radius:6, color:'#66aaff', x:W/2 + 100, y:H/2, vx:0, vy:-3});
+updateBodyList();
+frameRequest = requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
